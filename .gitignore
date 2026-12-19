@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+.pytest_cache/
+# trade logs and the saved VistaPex login (a full account credential)
+data/
+.env.telegram
+.DS_Store

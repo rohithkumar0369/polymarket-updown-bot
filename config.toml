@@ -1,0 +1,129 @@
+# ---------------------------------------------------------------
+# Polymarket Up/Down bot settings
+# Secrets (private key, wallet) go in environment variables, never here.
+# ---------------------------------------------------------------
+
+# Where prices, order books and orders come from:
+#   "vistapex"   - through the VistaPex API (see [vistapex] at the bottom)
+#   "polymarket" - straight to Polymarket (needs polymarket.com to be reachable)
+source = "vistapex"
+
+# Which markets to trade (every coin x every timeframe). Polymarket runs 5m and
+# 15m windows for each coin. ETH and 15m added on 2026-12-18 (paper) to collect
+# trades faster; HYPE is too thin and gold/silver have no VistaPex price feed.
+assets     = ["btc", "sol", "eth"]
+timeframes = ["5m", "15m"]
+
+# ---- Strategy ----------------------------------------------------
+# "favourite" (since 2026-12-18): buy the side already priced fav_min_price..fav_max_price,
+#   once per window, with at least fav_min_seconds_left to go. In 1,058 recorded windows,
+#   sides priced 0.90-0.95 with 4+ min left won 98% vs a 91% price (+5.5% per $ after fees,
+#   t 3.6, 99 windows). Found in past data, so this paper run is the real test.
+# "model": buy when the model's odds beat the price by min_edge. Retired: the model
+#   predicted outcomes no better than the market price (Brier 0.1750 vs 0.1730).
+strategy             = "favourite"
+fav_min_price        = 0.90
+fav_max_price        = 0.95
+fav_min_seconds_left = 240
+
+# ---- Entry rule (strategy = "model" only) -------------------------
+# Only buy when the model's expected profit, after fees, is at least this
+# fraction of what you spend. 0.05 = expect 5 cents back per $1 risked.
+# Raised from 0.05 to 0.08 on 2026-12-18: over 1,234 paper trades, those with a
+# predicted edge of 5-8% lost money (the model overstates small edges), while
+# trades at 8%+ were profitable in each of three separate periods.
+min_edge = 0.08
+
+# Never buy above this price (risking 0.95 to win 0.05 is a poor trade
+# if the model is even slightly wrong).
+max_entry_price = 0.90
+
+# Never buy below this price. Cheap long shots (1-15c) are where small model
+# errors look like huge edges; the market prices them better than the model.
+min_entry_price = 0.30
+
+# Don't act in the first N seconds of a window (book is thin and jumpy)
+# or the last N seconds (settlement averaging + latency risk).
+skip_first_seconds = 20
+skip_last_seconds  = 20
+
+# Cap the model's odds so it never treats a side as certain.
+# (prob_floor is no longer used: raising long-shot odds created fake edge.)
+prob_floor   = 0.03
+prob_ceiling = 0.97
+
+# ---- Model ------------------------------------------------------
+# Volatility is measured from the last N minutes of live prices.
+vol_lookback_minutes = 30
+# Volatility is measured from price changes over this many seconds. Over a few
+# seconds prices just bounce, which made the model think comebacks were likelier
+# than they are (the market prices ~17% less volatility than 5s returns showed).
+vol_horizon_seconds = 120
+# The bot waits until it has this much price history before trading.
+# 20 min gives ~10 independent 2-minute stretches for the volatility estimate.
+warmup_minutes = 20
+# Lower bound on volatility (per sqrt-second). Stops the model from
+# becoming overconfident during quiet stretches.
+min_sigma = 0.00006
+# Chainlink TWAP length used for settlement (seconds), per timeframe.
+# Checked against 320 official 5m results (99.4% match): Up wins if the average
+# of the last 60s >= the average of the 60s before the window opened.
+# (VistaPex's backend code says 30s for 5m; the real results say 60s.)
+twap_window_5m  = 60
+twap_window_15m = 60
+
+# ---- Risk limits ------------------------------------------------
+# Hard stop: the bot never loses more than max_drawdown_pct of starting_capital_usd
+# in total. Open positions count as if they all lose, so the limit can't be passed.
+# Once realized losses reach it, the bot stops trading, settles what is open and exits.
+# To start over after a stop, move the data/<mode> folder aside.
+starting_capital_usd = 100.0
+max_drawdown_pct     = 0.25   # stop at -$25
+
+# Sized for a $100 account: 4 x $5 = $20 at risk at once, leaving room while
+# winnings wait to be redeemed (hours). VistaPex needs at least $1 per buy.
+stake_usd           = 5.0    # max spent per trade (fees included)
+max_open_positions  = 6      # across all markets (4 before ETH/15m were added)
+daily_loss_limit    = 0      # per UTC day; 0 = no daily cap (removed 2026-12-18). The total stop above still applies
+daily_loss_alert    = 100.0  # Telegram alert when today's loss passes this; trading continues
+one_trade_per_window = true  # at most one entry per market window
+
+# ---- Early exits ------------------------------------------------
+# Positions are held to resolution unless selling is clearly better.
+exit_enabled = false
+# Sell when the bids pay at least this much more than holding is worth
+# (after the sell fee). 0.03 = sell if a bid nets >= model value * 1.03.
+exit_min_edge = 0.03
+# Stop-loss: if the model's odds for our side drop below this, sell into
+# the bids at any price. 0 turns it off. Example: 0.20.
+stop_loss_prob = 0.0
+# Don't try to exit in the last N seconds of a window.
+exit_skip_last_seconds = 5
+
+# Fee rate used if the market doesn't report one (crypto is 0.072).
+default_fee_rate = 0.072
+
+# ---- Loop -------------------------------------------------------
+poll_seconds = 2.0
+
+# ---- Live trading only ------------------------------------------
+# Redeem winning shares to pUSD after each market resolves.
+# (Polymarket-direct only; with VistaPex, Polymarket redeems automatically.)
+auto_redeem = true
+
+# ---- VistaPex ---------------------------------------------------
+# Used when source = "vistapex". Keep this table at the end of the file.
+[vistapex]
+# The VistaPex API, no trailing slash, e.g. "https://api.<vistapex-domain>".
+api_base_url = "https://prediction.vistapex.io/"
+# WebSocket URL. Empty = same host as the API (https -> wss).
+ws_url = "wss://prediction.vistapex.io/"
+# The VistaPex web app address you log in on, e.g. "https://<vistapex-domain>".
+# Sent as the Origin when refreshing your Privy session. Needed for live mode.
+app_origin = "https://www.vistapex.trade/"
+# Only if one login has several VistaPex accounts: the wallet to use.
+wallet_address = "0x968bdAD0De6868869F1f5e46015F51BC644fF7A9"
+# Ignore order books older than this (seconds).
+max_book_age_s = 5
+
+# The paper market maker (python bot.py --market-make) has its own file: config-mm.toml

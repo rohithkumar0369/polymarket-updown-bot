@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paper Bot Status</title>
+<style>
+:root {
+  color-scheme: light;
+  --surface-0: #f6f6f4; --surface-1: #fcfcfb; --border: #e4e3df;
+  --text-primary: #0b0b0b; --text-secondary: #52514e; --text-muted: #77766f;
+  --grid: #ebeae6; --axis: #b9b8b1;
+  --series-1: #2a78d6;           /* cumulative P&L line, gains */
+  --loss: #e34948;               /* diverging pole: losses */
+  --good: #0ca30c; --good-text: #006300; --warning: #fab219; --critical: #d03b3b;
+  --pos-text: #006300; --neg-text: #b42424;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --surface-0: #121211; --surface-1: #1a1a19; --border: #2e2e2c;
+    --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #96958c;
+    --grid: #2a2a28; --axis: #4a4a46;
+    --series-1: #3987e5; --loss: #e66767;
+    --good-text: #4cc94c; --pos-text: #5fd35f; --neg-text: #ff8a8a;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-0: #121211; --surface-1: #1a1a19; --border: #2e2e2c;
+  --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #96958c;
+  --grid: #2a2a28; --axis: #4a4a46;
+  --series-1: #3987e5; --loss: #e66767;
+  --good-text: #4cc94c; --pos-text: #5fd35f; --neg-text: #ff8a8a;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--surface-0); color: var(--text-primary);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 40px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-bottom: 16px; }
+h1 { font-size: 20px; margin: 0; font-weight: 650; }
+h2 { font-size: 14px; margin: 0 0 10px; font-weight: 600; color: var(--text-secondary); }
+.muted { color: var(--text-muted); }
+.small { font-size: 12px; }
+.pill { display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px 5px 8px;
+  border-radius: 999px; background: var(--surface-1); border: 1px solid var(--border); font-weight: 600; }
+.pill svg { flex: none; }
+.pill .reason { font-weight: 400; color: var(--text-secondary); }
+.spacer { flex: 1; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px;
+  padding: 14px 16px; margin-bottom: 14px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.tile .k { font-size: 12px; color: var(--text-secondary); }
+.tile .v { font-size: 22px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.tile .s { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+.pos { color: var(--pos-text); } .neg { color: var(--neg-text); }
+.grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+.grid2 > *, .tiles > * { min-width: 0; }
+.pill { max-width: 100%; flex-wrap: wrap; }
+@media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 9px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.12);
+  white-space: nowrap; display: none; z-index: 2; }
+.legend { display: flex; gap: 14px; font-size: 12px; color: var(--text-secondary); margin: -4px 0 8px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th { font-weight: 600; color: var(--text-secondary); font-size: 12px; }
+th:first-child, td:first-child { text-align: left; }
+tr:last-child td { border-bottom: none; }
+details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; }
+pre { margin: 10px 0 0; font-size: 11.5px; line-height: 1.5; overflow-x: auto; color: var(--text-secondary);
+  white-space: pre; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; }
+.kv dt { color: var(--text-secondary); } .kv dd { margin: 0; }
+.note { font-size: 12px; color: var(--text-muted); margin-top: 8px; }
+button.link { background: none; border: none; color: var(--series-1); cursor: pointer; padding: 0; font: inherit; font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Paper bot</h1>
+    <span class="pill" id="pill" role="status"><span class="reason">loading…</span></span>
+    <span class="spacer"></span>
+    <span class="muted small" id="updated"></span>
+  </header>
+
+  <section class="tiles" id="tiles"></section>
+
+  <section class="card">
+    <h2>Cumulative P&amp;L (paper, all trades)</h2>
+    <div class="chart" id="equity"></div>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <h2>Daily P&amp;L, last 30 days (UTC) <button class="link" id="dayToggle">show table</button></h2>
+      <div class="legend"><span><i style="background:var(--series-1)"></i>Gain</span><span><i style="background:var(--loss)"></i>Loss</span></div>
+      <div class="chart" id="daily"></div>
+      <div class="scroll" id="dayTable" hidden></div>
+    </div>
+    <div class="card">
+      <h2>Health</h2>
+      <dl class="kv" id="health"></dl>
+      <details style="margin-top:12px"><summary>Recent log</summary><pre id="log"></pre></details>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Results by period</h2>
+    <div class="scroll" id="segments"></div>
+    <p class="note">"Break-even" is the average price paid: the win rate needed to break even. A t-stat of about 2 or more, over 100+ trades, is the point where an edge starts to look real rather than luck.</p>
+  </section>
+
+  <section class="card">
+    <h2>By market (favourite rule, since Dec 18)</h2>
+    <div class="scroll" id="markets"></div>
+    <p class="note">Each coin and timeframe on its own, counting only trades made under the favourite rule (buy the side priced 0.90–0.95 with 4+ minutes left). A market is worth trading for real only once it shows a t-stat near 2 over a few hundred trades.</p>
+  </section>
+
+  <section class="card">
+    <h2>By coin (all trades)</h2>
+    <div class="scroll" id="assets"></div>
+  </section>
+
+  <section class="card" id="mmCard" hidden>
+    <h2>Market maker (separate paper capital)</h2>
+    <dl class="kv" id="mmKv"></dl>
+    <p class="note">Quotes both sides of each 5-minute market and waits to be filled, instead of buying at the asking price. Its capital, loss limit and data are separate from the bot above; settings are in config-mm.toml.</p>
+    <details style="margin-top:8px"><summary>Recent market maker log</summary><pre id="mmLog"></pre></details>
+  </section>
+
+  <section class="card">
+    <h2>Last 25 trades</h2>
+    <div class="scroll" id="recent"></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const money = (x, sign = true) => x == null ? "–" : (sign && x > 0 ? "+" : x < 0 ? "−" : "") + "$" + Math.abs(x).toFixed(2);
+const pct = x => x == null ? "–" : (x * 100).toFixed(1) + "%";
+const cls = x => x > 0 ? "pos" : x < 0 ? "neg" : "";
+const when = ts => ts ? new Date(ts * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "–";
+const ago = s => s == null ? "–" : s < 90 ? Math.round(s) + "s ago" : s < 5400 ? Math.round(s / 60) + " min ago" : (s / 3600).toFixed(1) + " h ago";
+const NS = "http://www.w3.org/2000/svg";
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+const ICONS = {
+  good: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="8" fill="var(--good)"/><path d="M4.5 8.2l2.3 2.3 4.7-4.8" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  warning: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1l7.5 13.5H.5z" fill="var(--warning)"/><path d="M8 6v4" stroke="#000" stroke-width="1.8" stroke-linecap="round"/><circle cx="8" cy="12.3" r="1" fill="#000"/></svg>',
+  critical: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="8" fill="var(--critical)"/><path d="M5.2 5.2l5.6 5.6M10.8 5.2l-5.6 5.6" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>',
+};
+
+function table(cols, rows) {
+  return "<table><thead><tr>" + cols.map(c => `<th>${c[0]}</th>`).join("") + "</tr></thead><tbody>" +
+    rows.map(r => "<tr>" + cols.map(c => `<td${c[2] ? ` class="${c[2](r)}"` : ""}>${c[1](r)}</td>`).join("") + "</tr>").join("") +
+    "</tbody></table>";
+}
+
+const SEG_COLS = [
+  ["", r => esc(r.name)],
+  ["Trades", r => r.n],
+  ["Won", r => pct(r.won)],
+  ["Break-even", r => pct(r.breakeven)],
+  ["Model said", r => pct(r.model)],
+  ["P&L", r => money(r.pnl), r => cls(r.pnl)],
+  ["Staked", r => r.staked == null ? "–" : "$" + r.staked.toFixed(0)],
+  ["t-stat", r => r.t == null ? "–" : r.t.toFixed(2)],
+  ["Max drawdown", r => r.max_dd == null ? "–" : "$" + r.max_dd.toFixed(2)],
+];
+
+// ---------------------------------------------------------------- charts
+function niceTicks(lo, hi, n = 4) {
+  const span = hi - lo || 1, step0 = span / n, mag = 10 ** Math.floor(Math.log10(step0));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= step0);
+  const out = [];
+  for (let v = Math.floor(lo / step) * step; v <= hi + 1e-9; v += step) out.push(+v.toFixed(6));
+  return out;
+}
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+
+function equityChart(box, pts) {
+  box.innerHTML = "";
+  if (pts.length < 2) { box.innerHTML = '<p class="muted">Not enough trades yet.</p>'; return; }
+  const W = Math.max(box.clientWidth, 300), H = 240, m = {l: 52, r: 12, t: 10, b: 26};
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const x0 = xs[0], x1 = xs[xs.length - 1];
+  const ticks = niceTicks(Math.min(0, ...ys), Math.max(0, ...ys));
+  const y0 = ticks[0], y1 = ticks[ticks.length - 1];
+  const X = t => m.l + (t - x0) / (x1 - x0 || 1) * (W - m.l - m.r);
+  const Y = v => m.t + (1 - (v - y0) / (y1 - y0 || 1)) * (H - m.t - m.b);
+  const svg = el("svg", {viewBox: `0 0 ${W} ${H}`, role: "img",
+    "aria-label": `Cumulative paper P&L, now ${money(ys[ys.length - 1])} over ${pts.length} trades`}, box);
+  for (const v of ticks) {
+    el("line", {x1: m.l, x2: W - m.r, y1: Y(v), y2: Y(v), stroke: v === 0 ? css("--axis") : css("--grid"), "stroke-width": 1}, svg);
+    const t = el("text", {x: m.l - 8, y: Y(v) + 4, "text-anchor": "end", "font-size": 11, fill: css("--text-muted")}, svg);
+    t.textContent = (v < 0 ? "−$" : "$") + Math.abs(v);
+  }
+  const days = Math.max(1, Math.round((x1 - x0) / 86400));
+  const nx = Math.min(6, days);
+  for (let i = 0; i <= nx; i++) {
+    const t = x0 + (x1 - x0) * i / nx;
+    const lab = el("text", {x: X(t), y: H - 6, "text-anchor": i === 0 ? "start" : i === nx ? "end" : "middle", "font-size": 11, fill: css("--text-muted")}, svg);
+    lab.textContent = new Date(t * 1000).toLocaleDateString([], {month: "short", day: "numeric"});
+  }
+  const d = pts.map((p, i) => (i ? "L" : "M") + X(p[0]).toFixed(1) + " " + Y(p[1]).toFixed(1)).join("");
+  el("path", {d, fill: "none", stroke: css("--series-1"), "stroke-width": 2, "stroke-linejoin": "round"}, svg);
+  const last = pts[pts.length - 1];
+  el("circle", {cx: X(last[0]), cy: Y(last[1]), r: 4, fill: css("--series-1"), stroke: css("--surface-1"), "stroke-width": 2}, svg);
+  const endLab = el("text", {x: X(last[0]) - 8, y: Y(last[1]) - 10, "text-anchor": "end", "font-size": 12, "font-weight": 600, fill: css("--text-primary")}, svg);
+  endLab.textContent = money(last[1]);
+
+  // hover: crosshair + tooltip
+  const cross = el("line", {y1: m.t, y2: H - m.b, stroke: css("--axis"), "stroke-width": 1, visibility: "hidden"}, svg);
+  const dot = el("circle", {r: 4, fill: css("--series-1"), stroke: css("--surface-1"), "stroke-width": 2, visibility: "hidden"}, svg);
+  const hit = el("rect", {x: m.l, y: 0, width: W - m.l - m.r, height: H, fill: "transparent"}, svg);
+  const tip = document.createElement("div"); tip.className = "tip"; box.appendChild(tip);
+  const move = ev => {
+    const r = svg.getBoundingClientRect(), sx = (ev.clientX - r.left) * W / r.width;
+    const t = x0 + (sx - m.l) / (W - m.l - m.r) * (x1 - x0);
+    let lo = 0, hi = xs.length - 1;
+    while (lo < hi) { const mid = (lo + hi) >> 1; xs[mid] < t ? lo = mid + 1 : hi = mid; }
+    const i = lo > 0 && Math.abs(xs[lo - 1] - t) < Math.abs(xs[lo] - t) ? lo - 1 : lo;
+    const p = pts[i];
+    cross.setAttribute("x1", X(p[0])); cross.setAttribute("x2", X(p[0])); cross.setAttribute("visibility", "visible");
+    dot.setAttribute("cx", X(p[0])); dot.setAttribute("cy", Y(p[1])); dot.setAttribute("visibility", "visible");
+    tip.innerHTML = `<b>${money(p[1])}</b> after trade ${i + 1}<br><span class="muted">${when(p[0])}</span>`;
+    tip.style.display = "block";
+    const px = X(p[0]) / W * r.width;
+    tip.style.left = Math.min(Math.max(px + 12, 0), r.width - tip.offsetWidth) + "px";
+    tip.style.top = (Y(p[1]) / H * r.height - tip.offsetHeight - 10) + "px";
+  };
+  hit.addEventListener("pointermove", move);
+  hit.addEventListener("pointerleave", () => { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); });
+}
+
+function dailyChart(box, days) {
+  box.innerHTML = "";
+  if (!days.length) { box.innerHTML = '<p class="muted">No settled trades yet.</p>'; return; }
+  const W = Math.max(box.clientWidth, 280), H = 200, m = {l: 46, r: 6, t: 8, b: 22};
+  const vals = days.map(d => d.pnl);
+  const ticks = niceTicks(Math.min(0, ...vals), Math.max(0, ...vals));
+  const y0 = ticks[0], y1 = ticks[ticks.length - 1];
+  const Y = v => m.t + (1 - (v - y0) / (y1 - y0 || 1)) * (H - m.t - m.b);
+  const slot = (W - m.l - m.r) / days.length, bw = Math.max(2, Math.min(28, slot - 2));
+  const svg = el("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Daily paper P&L bars; use the table view for values"}, box);
+  for (const v of ticks) {
+    el("line", {x1: m.l, x2: W - m.r, y1: Y(v), y2: Y(v), stroke: v === 0 ? css("--axis") : css("--grid"), "stroke-width": 1}, svg);
+    const t = el("text", {x: m.l - 6, y: Y(v) + 4, "text-anchor": "end", "font-size": 11, fill: css("--text-muted")}, svg);
+    t.textContent = (v < 0 ? "−$" : "$") + Math.abs(v);
+  }
+  const tip = document.createElement("div"); tip.className = "tip"; box.appendChild(tip);
+  days.forEach((d, i) => {
+    const cx = m.l + slot * (i + 0.5), top = Y(Math.max(d.pnl, 0)), bot = Y(Math.min(d.pnl, 0));
+    const h = Math.max(1, bot - top), r = Math.min(4, bw / 2, h);
+    // rounded only at the data end, square at the zero line
+    const x = cx - bw / 2;
+    const path = d.pnl >= 0
+      ? `M${x} ${bot}V${top + r}Q${x} ${top} ${x + r} ${top}H${x + bw - r}Q${x + bw} ${top} ${x + bw} ${top + r}V${bot}Z`
+      : `M${x} ${top}V${bot - r}Q${x} ${bot} ${x + r} ${bot}H${x + bw - r}Q${x + bw} ${bot} ${x + bw} ${bot - r}V${top}Z`;
+    el("path", {d: path, fill: d.pnl >= 0 ? css("--series-1") : css("--loss")}, svg);
+    const hit = el("rect", {x: m.l + slot * i, y: m.t, width: slot, height: H - m.t - m.b, fill: "transparent"}, svg);
+    hit.addEventListener("pointerenter", () => {
+      tip.innerHTML = `<b>${d.day}</b><br>${money(d.pnl)} · ${d.n} trades`;
+      tip.style.display = "block";
+      const rr = svg.getBoundingClientRect(), px = cx / W * rr.width;
+      tip.style.left = Math.min(Math.max(px - tip.offsetWidth / 2, 0), rr.width - tip.offsetWidth) + "px";
+      tip.style.top = (top / H * rr.height - tip.offsetHeight - 8) + "px";
+    });
+    hit.addEventListener("pointerleave", () => { tip.style.display = "none"; });
+  });
+  [0, days.length - 1].forEach((i, k) => {
+    const t = el("text", {x: m.l + slot * (i + 0.5), y: H - 5, "text-anchor": k ? "end" : "start", "font-size": 11, fill: css("--text-muted")}, svg);
+    t.textContent = days[i].day.slice(5);
+  });
+}
+
+// ---------------------------------------------------------------- render
+let last = null;
+function renderMM(m) {
+  $("mmCard").hidden = !m;
+  if (!m) return;
+  const st = m.service.state;
+  const status = m.stopped ? "Stopped: loss limit reached"
+    : m.on === false ? "Switched off (no new quotes)"
+    : st === "active" ? "Running"
+    : st === "unknown" ? "Not running as a service here" : "Not running (" + esc(st) + ")";
+  const row = (k, v, c = "") => `<dt>${k}</dt><dd class="${c}">${v}</dd>`;
+  $("mmKv").innerHTML = [
+    row("Status", status),
+    row("Capital", `$${m.equity.toFixed(2)} <span class="muted">(started at $${m.capital.toFixed(0)}, stops at $${m.stop_at.toFixed(0)})</span>`),
+    row("P&amp;L", money(m.pnl), cls(m.pnl)),
+    row("Windows traded", m.windows + (m.fills ? ` · ${m.fills} fills · $${m.volume.toFixed(0)} traded` : "")),
+    row("t-stat", m.t == null ? "–" : m.t.toFixed(2)),
+    row("Max drawdown", "$" + m.max_dd.toFixed(2)),
+    row("Shares paired off", m.paired == null ? "–" : pct(m.paired)),
+  ].join("");
+  $("mmLog").textContent = (m.logs || []).join(String.fromCharCode(10)) || "no log yet";
+}
+
+function render(s) {
+  last = s;
+  const h = s.health;
+  $("pill").innerHTML = `${ICONS[h.level]}<span>${esc(h.label)}</span><span class="reason">· ${esc(h.reason)}</span>`;
+  $("updated").textContent = "Updated " + new Date(s.now * 1000).toLocaleTimeString() + " · refreshes every minute";
+
+  const all = s.segments[0] || {};
+  const day = s.segments.find(x => x.name === "Last 24 hours") || {};
+  const cap = s.capital + (all.pnl || 0);
+  $("tiles").innerHTML = [
+    ["Paper P&L", `<span class="${cls(all.pnl)}">${money(all.pnl)}</span>`, `${all.n || 0} settled trades`],
+    ["Capital", "$" + cap.toFixed(2), `started at $${s.capital.toFixed(0)}`],
+    ["Last 24 hours", `<span class="${cls(day.pnl)}">${money(day.pnl)}</span>`, `${day.n || 0} trades`],
+    ["Win rate vs break-even", pct(all.won), `needed ${pct(all.breakeven)}`],
+    ["t-stat (all)", all.t == null ? "–" : all.t.toFixed(2), all.t >= 2 ? "edge looks real" : "still consistent with luck"],
+    ["Max drawdown", all.max_dd == null ? "–" : "$" + all.max_dd.toFixed(2), "largest drop from a peak"],
+  ].map(([k, v, sub]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`).join("");
+
+  equityChart($("equity"), s.curve);
+  dailyChart($("daily"), s.days);
+  $("dayTable").innerHTML = table([["Day (UTC)", r => r.day], ["Trades", r => r.n], ["P&L", r => money(r.pnl), r => cls(r.pnl)]], s.days.slice().reverse());
+
+  const sv = s.service;
+  $("health").innerHTML = [
+    ["Service", sv.state === "unknown" ? "not managed by systemd here" : esc(sv.state)],
+    ["Running since", sv.started ? `${when(sv.started)} (${ago(s.now - sv.started).replace(" ago", "")})` : "–"],
+    ["Restarts", sv.restarts ?? "–"],
+    ["Memory", sv.memory_mb != null ? sv.memory_mb + " MB of 512 MB" : "–"],
+    ["Price source", esc(h.feed)],
+    ["Last market data", ago(h.signals_age)],
+    ["Last trade opened", s.last_trade ? `${when(s.last_trade)} (${ago(s.now - s.last_trade)})` : "–"],
+    ["Open positions", s.open],
+  ].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+  $("log").textContent = s.logs.length ? s.logs.join("\n") : "log not available on this machine";
+
+  $("segments").innerHTML = table(SEG_COLS, s.segments);
+  renderMM(s.mm);
+  $("markets").innerHTML = table(SEG_COLS, s.markets);
+  $("assets").innerHTML = table(SEG_COLS, s.assets);
+  $("recent").innerHTML = table([
+    ["Opened", r => when(r.opened)],
+    ["Market", r => r.asset],
+    ["Bet", r => r.side],
+    ["Price", r => r.price.toFixed(2)],
+    ["Model", r => pct(r.model)],
+    ["Cost", r => "$" + r.cost.toFixed(2)],
+    ["Result", r => r.outcome === r.side ? "Won" : r.outcome === "Invalid" ? "Refund" : "Lost"],
+    ["P&L", r => money(r.pnl), r => cls(r.pnl)],
+  ], s.recent);
+}
+
+async function refresh() {
+  try {
+    const r = await fetch("api/summary", {cache: "no-store"});
+    if (!r.ok) throw new Error(r.status);
+    render(await r.json());
+  } catch (e) {
+    $("pill").innerHTML = `${ICONS.critical}<span>Dashboard can't reach the server</span><span class="reason">· ${esc(e.message || e)}</span>`;
+  }
+}
+$("dayToggle").addEventListener("click", () => {
+  const t = $("dayTable"), show = t.hidden;
+  t.hidden = !show; $("daily").hidden = show;
+  $("dayToggle").textContent = show ? "show chart" : "show table";
+});
+let rs; addEventListener("resize", () => { clearTimeout(rs); rs = setTimeout(() => last && render(last), 150); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => last && render(last));
+refresh(); setInterval(refresh, 60000);
+</script>
+</body>
+</html>

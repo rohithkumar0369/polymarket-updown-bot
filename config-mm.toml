@@ -1,0 +1,55 @@
+# Settings for the paper market maker:  python bot.py --market-make
+#
+# It runs separately from the normal bot (config.toml), with its own capital,
+# loss limit and data folder, so the two never mix results. Paper only: it never
+# sends orders.
+
+# "polymarket" = v2 (mm_poly.py): Polymarket's own order books and trades, Binance spot,
+#                quotes around the model's fair value with inventory skew and a
+#                toxic-flow pause. Started 2026-12-18.
+# "vistapex"   = v1 (mm.py): VistaPex data, quotes around the book midpoint. Lost
+#                heavily on Dec 6 and Dec 18 (results in data/mm-paper, data/mm-paper2).
+engine = "polymarket"
+
+# Coins to quote.
+assets = ["btc", "sol", "eth"]
+
+[vistapex]            # only used by engine = "vistapex"
+api_base_url   = "https://prediction.vistapex.io/"
+ws_url         = "wss://prediction.vistapex.io/"
+max_book_age_s = 5
+
+[mm]
+# ---- Capital (separate from the normal bot's) ----
+starting_capital_usd = 1000.0   # fresh start on 2026-12-18 ~15:00 UTC
+max_drawdown_pct     = 0.50   # stop quoting after losing 50% ($500) of its capital
+data_dir             = "data/mm-v4"   # fresh on 2026-12-19: min price 0.65 + $15 per-window cap (earlier: data/mm-v3, mm-poly*)
+
+# ---- Markets ----
+timeframes = ["15m", "5m"]   # makers pay no fee on either; takers pay
+
+# ---- Which side it may buy ----
+# Only buy a side priced inside this band. Across the two earlier runs (1,682 fills),
+# buying the cheap side (under 0.45) lost $637 (-29% per $ spent) while the favoured
+# side (0.60-0.90) made $133 (+7%). A cheap side is cheap because price is moving
+# against it, and it usually keeps losing.
+min_buy_price = 0.70   # 0.60 -> 0.65 -> 0.70 on 2026-12-19 (0.70 from 16:39 UTC): the lowest 5c of the band lost in both runs; 0.70+ was break-even
+max_buy_price = 0.90
+max_window_usd = 15.0  # stop buying in a window after $15 spent there (windows with 5+ fills lost $1,106)
+
+# ---- Quoting around fair value ----
+quote_usd         = 5.0    # cash per quote
+max_inventory_usd = 15.0   # max loss per window if the result goes against us
+half_spread       = 0.02   # quote 2c either side of the model's fair price
+skew              = 0.03   # at full inventory, shift both quotes 3c to shed it
+start_after_s     = 10     # start quoting this long into each window
+stop_before_s     = 60     # stop before the closing 60s average forms
+latency_s         = 0.3    # place/cancel delay (server ~40ms from Polymarket in London)
+
+# ---- Protection ----
+pull_move_bp   = 3.0       # pull all quotes when spot moves this many bp...
+pull_window_s  = 2.0       # ...within this many seconds
+toxic_fills    = 3         # this many fills on one side...
+toxic_window_s = 30        # ...within this many seconds...
+toxic_pause_s  = 60        # ...pauses that side this long
+
