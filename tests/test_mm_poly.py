@@ -64,7 +64,7 @@ def _quoting_maker(tmp_path, up_bid, up_ask, monkeypatch):
     now = time.time()
     w = mp.Window("btc", "15m", "s", int(now) - 100, int(now) + 800, "U", "D", 0.05, 0.2)
     w.up.snapshot([{"price": str(up_bid), "size": "50"}], [{"price": str(up_ask), "size": "50"}])
-    monkeypatch.setattr(mk, "fair", lambda w_, n: (up_bid + up_ask) / 2)
+    monkeypatch.setattr(mk, "fair", lambda w_, n, shift_bp=0.0: (up_bid + up_ask) / 2)
     monkeypatch.setattr(mk, "moving", lambda a, n: False)
     monkeypatch.setattr(mp.switches, "is_on", lambda name: True)
     mk.requote(w, now)
@@ -101,7 +101,7 @@ def test_window_spend_cap_stops_quoting(tmp_path, monkeypatch):
     now = time.time()
     w = mp.Window("btc", "15m", "s", int(now) - 100, int(now) + 800, "U", "D", 0.05, 0.2)
     w.up.snapshot([{"price": "0.70", "size": "50"}], [{"price": "0.72", "size": "50"}])
-    monkeypatch.setattr(mk, "fair", lambda w_, n: 0.71)
+    monkeypatch.setattr(mk, "fair", lambda w_, n, shift_bp=0.0: 0.71)
     monkeypatch.setattr(mk, "moving", lambda a, n: False)
     monkeypatch.setattr(mp.switches, "is_on", lambda name: True)
     w.cost, w.up_sh, w.down_sh = 9.0, 8.0, 6.0          # paired, so the loss cap alone would allow more
@@ -119,7 +119,7 @@ def test_window_cap_counts_quotes_still_fillable(tmp_path, monkeypatch):
     now = time.time()
     w = mp.Window("btc", "15m", "s", int(now) - 100, int(now) + 800, "U", "D", 0.05, 0.2)
     w.up.snapshot([{"price": "0.70", "size": "50"}], [{"price": "0.72", "size": "50"}])
-    monkeypatch.setattr(mk, "fair", lambda w_, n: 0.71)
+    monkeypatch.setattr(mk, "fair", lambda w_, n, shift_bp=0.0: 0.71)
     monkeypatch.setattr(mk, "moving", lambda a, n: False)
     monkeypatch.setattr(mp.switches, "is_on", lambda name: True)
     w.cost, w.up_sh, w.down_sh = 10.0, 8.0, 7.0
@@ -150,3 +150,44 @@ def test_tape_records_open_windows(tmp_path, monkeypatch):
     lines = (tmp_path / "data" / "tape" / "prices.csv").read_text().strip().splitlines()
     assert lines[0] == "time,slug,seconds_left,up_bid,up_ask,spot"
     assert len(lines) == 3 and all("btc-updown-5m-1," in x and ",0.7,0.72," in x for x in lines[1:])
+
+
+def test_margin_widens_with_sensitivity():
+    m = mp.MM2Config(half_spread=0.02, skew=0.0)
+    assert mp.quote_prices(0.75, 0, 0.70, 0.79, m) == mp.quote_prices(0.75, 0, 0.70, 0.79, m, 0.01, 0.005)
+    bid, ask = mp.quote_prices(0.75, 0, 0.70, 0.79, m, 0.06, 0.03)
+    assert abs(bid - 0.69) < 1e-9 and abs(ask - 0.78) < 1e-9      # 6c below fair, 3c above
+
+
+def test_requote_uses_fair_shift_for_margin(tmp_path, monkeypatch):
+    import time
+    mk = mp.PolyMarketMaker(["btc"], mp.MM2Config(start_after_s=0, stop_before_s=0, risk_move_bp=3.0,
+                                                  min_buy_price=0.5), tmp_path)
+    now = time.time()
+    w = mp.Window("btc", "15m", "s", int(now) - 100, int(now) + 800, "U", "D", 0.05, 0.2)
+    w.up.snapshot([{"price": "0.74", "size": "50"}], [{"price": "0.76", "size": "50"}])
+    # a 3bp drop in spot would cut fair value from 0.75 to 0.68
+    monkeypatch.setattr(mk, "fair", lambda w_, n, shift_bp=0.0: 0.75 + 0.07 * shift_bp / 3.0)
+    monkeypatch.setattr(mk, "moving", lambda a, n: False)
+    monkeypatch.setattr(mp.switches, "is_on", lambda name: True)
+    mk.requote(w, now)
+    bids = [q.price for q in w.quotes if q.side == "bid"]
+    assert bids and abs(bids[0] - 0.68) < 1e-9                   # not fair - 2c = 0.73
+
+
+def test_paused_market_gets_no_quotes(tmp_path, monkeypatch):
+    import time
+    mk = mp.PolyMarketMaker(["sol", "btc"], mp.MM2Config(start_after_s=0, stop_before_s=0, risk_move_bp=0,
+                                                         paused_markets=["sol-15m"]), tmp_path)
+    now = time.time()
+    monkeypatch.setattr(mk, "fair", lambda w_, n, shift_bp=0.0: 0.75)
+    monkeypatch.setattr(mk, "moving", lambda a, n: False)
+    monkeypatch.setattr(mp.switches, "is_on", lambda name: True)
+    made = {}
+    for asset, tf in (("sol", "15m"), ("sol", "5m"), ("btc", "15m")):
+        w = mp.Window(asset, tf, "s", int(now) - 100, int(now) + 200, "U", "D", 0.05, 0.2)
+        w.up.snapshot([{"price": "0.72", "size": "50"}], [{"price": "0.78", "size": "50"}])
+        mk.requote(w, now)
+        made[(asset, tf)] = len(w.quotes)
+    assert made[("sol", "15m")] == 0
+    assert made[("sol", "5m")] > 0 and made[("btc", "15m")] > 0

@@ -69,6 +69,13 @@ class MM2Config:
     # record every open window's best Up bid/ask to data/tape/prices.csv this often (0 = off);
     # used to test exit rules for the normal bot on complete price paths
     tape_s: float = 5.0
+    # Margin scales with how far fair value would move if spot ticked this many basis points
+    # against the quote: cancels take latency_s to land, and fills in that gap were the main
+    # loss (Dec 20). Each side quotes max(half_spread, that shift) away from fair. 0 = off.
+    risk_move_bp: float = 3.0
+    # Markets not to quote, as "coin-timeframe" (e.g. "sol-15m"). They stay tracked, so the
+    # price tape keeps recording them, but no quotes go out.
+    paused_markets: list = field(default_factory=list)
     half_spread: float = 0.02         # quote this far either side of fair value
     skew: float = 0.03                # shift quotes this much at full inventory
     start_after_s: float = 10.0
@@ -159,6 +166,8 @@ class Quote:
     queue_ahead: float
     live_until: float = math.inf
     filled: float = 0.0
+    fair0: float | None = None     # diagnostics: fair value and spot when the quote was priced
+    spot0: float | None = None
 
     @property
     def remaining(self) -> float:
@@ -192,12 +201,15 @@ def fill_from_trade(q: Quote, taker: str, price: float, size: float, t: float) -
     return got
 
 
-def quote_prices(fair: float, inv: float, best_bid, best_ask, m: MM2Config) -> tuple:
-    """(bid, ask) on the Up book, or None for a side. inv in [-1, 1]: + = long Up."""
+def quote_prices(fair: float, inv: float, best_bid, best_ask, m: MM2Config,
+                 half_bid: float | None = None, half_ask: float | None = None) -> tuple:
+    """(bid, ask) on the Up book, or None for a side. inv in [-1, 1]: + = long Up.
+
+    half_bid / half_ask widen one side beyond m.half_spread (never narrow it)."""
     r = fair - m.skew * max(-1.0, min(1.0, inv))
     t = m.tick
-    bid = math.floor((r - m.half_spread) / t + EPS) * t
-    ask = math.ceil((r + m.half_spread) / t - EPS) * t
+    bid = math.floor((r - max(m.half_spread, half_bid or 0.0)) / t + EPS) * t
+    ask = math.ceil((r + max(m.half_spread, half_ask or 0.0)) / t - EPS) * t
     if best_ask is not None:
         bid = min(bid, best_ask - t)             # post-only: never cross
     if best_bid is not None:
@@ -239,6 +251,7 @@ class Window:
     settled: bool = False
     open_px: float | None = None
     recovered: bool = False          # rebuilt from fills.csv after a restart: settle only
+    last_requote: float = 0.0
 
     def loss_if(self, winner: str) -> float:
         return self.cost - (self.up_sh if winner == "Up" else self.down_sh)
@@ -475,7 +488,14 @@ class PolyMarketMaker:
                 if hit:
                     w, is_up = hit
                     taker, p = trade_on_up(is_up, str(ev.get("side", "")), float(ev["price"]))
+                    try:
+                        ts = float(ev.get("timestamp") or 0)
+                        self._ev_lag = now - (ts / 1000 if ts > 1e11 else ts) if ts else None
+                    except (TypeError, ValueError):
+                        self._ev_lag = None
+                    self._fill_src = "trade"
                     self.on_trade(w, taker, p, float(ev.get("size") or 0), now)
+                    self._fill_src, self._ev_lag = "crossed", None
 
     # ---- fills
     def on_trade(self, w: Window, taker: str, price: float, size: float, now: float) -> None:
@@ -520,6 +540,20 @@ class PolyMarketMaker:
         log.info("  FILL %s %s %.2f sh @ %.2f (fair %s) | holding Up %.2f / Down %.2f | %ds left",
                  w.slug, "buy Up" if q.side == "bid" else "buy Down", got, pay,
                  "-" if fair is None else f"{fair:.3f}", w.up_sh, w.down_sh, w.end - now)
+        s_ = self.spot[w.asset]
+        placed = q.live_from - self.m.latency_s
+        self._append("fills_debug.csv", {
+            "time": round(now, 2), "slug": w.slug, "side": q.side, "up_price": q.price,
+            "source": getattr(self, "_fill_src", "crossed"),
+            "quote_age_s": round(now - placed, 2),
+            "cancel_sent_s_ago": "" if q.live_until == math.inf else round(now - (q.live_until - self.m.latency_s), 2),
+            "fair_at_quote": "" if q.fair0 is None else round(q.fair0, 4),
+            "fair_now": "" if fair is None else round(fair, 4),
+            "spot_at_quote": q.spot0 or "", "spot_now": s_.last or "",
+            "spot_age_s": "" if not s_.last_time else round(now - s_.last_time, 2),
+            "since_requote_s": round(now - w.last_requote, 2) if w.last_requote else "",
+            "trade_event_lag_s": "" if getattr(self, "_ev_lag", None) is None else round(self._ev_lag, 2),
+            "loop_lag_s": round(getattr(self, "loop_lag", 0.0), 2)})
         self._append("fills.csv", {
             "time": round(now, 2), "slug": w.slug, "side": q.side, "up_price": q.price,
             "paid_per_share": round(pay, 4), "shares": round(got, 4), "usd": round(usd, 4),
@@ -536,7 +570,8 @@ class PolyMarketMaker:
             self._sigma[a] = (now, v)
         return v
 
-    def fair(self, w: Window, now: float) -> float | None:
+    def fair(self, w: Window, now: float, shift_bp: float = 0.0) -> float | None:
+        """Chance of Up. shift_bp asks "what if spot were this many basis points higher"."""
         s = self.spot[w.asset]
         if w.open_px is None:
             if now < w.start + 1 or s.max_gap(w.start - self.m.twap_window_s, w.start) > 5:
@@ -547,7 +582,7 @@ class PolyMarketMaker:
         left = w.end - now
         W = self.m.twap_window_s
         realized = s.twap(w.end - W, now) if left < W else None
-        return prob_up(spot=s.last, price_to_beat=w.open_px, seconds_left=left,
+        return prob_up(spot=s.last * (1 + shift_bp / 1e4), price_to_beat=w.open_px, seconds_left=left,
                        sigma_per_sqrt_s=self.sigma(w.asset), twap_window_s=W,
                        realized_avg_in_window=realized)
 
@@ -559,15 +594,22 @@ class PolyMarketMaker:
     # ---- quoting
     def requote(self, w: Window, now: float) -> None:
         self.check_crossed(w, now)
+        w.last_requote = now
         m = self.m
         want = {"bid": None, "ask": None}
         fair = self.fair(w, now)
         if (fair is not None and w.start + m.start_after_s <= now <= w.end - m.stop_before_s
                 and self.total > -m.loss_limit and switches.is_on("mm")
+                and f"{w.asset}-{w.tf}" not in m.paused_markets
                 and not self.moving(w.asset, now)):
             bb, ba = up_view(w.up, w.down)
             inv = (w.loss_if("Down") - w.loss_if("Up")) / max(m.max_inventory_usd, EPS)
-            bid, ask = quote_prices(fair, inv, bb, ba, m)
+            half_bid = half_ask = None
+            if m.risk_move_bp > 0:
+                lo, hi = self.fair(w, now, -m.risk_move_bp), self.fair(w, now, m.risk_move_bp)
+                if lo is not None and hi is not None:
+                    half_bid, half_ask = fair - lo, hi - fair     # the hit a small adverse tick does
+            bid, ask = quote_prices(fair, inv, bb, ba, m, half_bid, half_ask)
             # never buy the cheap (losing) side or an almost-certain one: price band only
             if bid is not None and not m.min_buy_price - EPS <= bid <= m.max_buy_price + EPS:
                 bid = None                                   # bid = buying Up at `bid`
@@ -600,7 +642,8 @@ class PolyMarketMaker:
                 if w.cost + resting + size * pay > m.max_window_usd + 0.01:
                     continue
                 w.quotes.append(Quote(side, target, size, live_from=now + m.latency_s,
-                                      queue_ahead=queue_at(w.up, w.down, side, target)))
+                                      queue_ahead=queue_at(w.up, w.down, side, target),
+                                      fair0=fair, spot0=self.spot[w.asset].last))
         w.quotes = [q for q in w.quotes if q.remaining > EPS and q.live_until > now - 5]
 
     # ---- markets
@@ -748,7 +791,12 @@ class PolyMarketMaker:
                 if now - last_status > 300:
                     last_status = now
                     self.status()
-                await asyncio.sleep(max(0.0, self.m.poll_s - (time.time() - now)))
+                t_sleep = time.time()
+                want_sleep = max(0.0, self.m.poll_s - (t_sleep - now))
+                await asyncio.sleep(want_sleep)
+                # how late the loop woke up: a busy event loop means stale quotes
+                late = time.time() - t_sleep - want_sleep
+                self.loop_lag = max(late, getattr(self, "loop_lag", 0.0) * 0.9)
         finally:
             for t in tasks:
                 t.cancel()

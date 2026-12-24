@@ -27,6 +27,9 @@ data_dir             = "data/mm-v4"   # fresh on 2026-12-19: min price 0.65 + $1
 
 # ---- Markets ----
 timeframes = ["15m", "5m"]   # makers pay no fee on either; takers pay
+# Markets to leave unquoted (still recorded on the price tape). SOL 15m paused 2026-12-24:
+# the only losing market under the new margin rule (-$171 over 197 windows; other five +$238).
+paused_markets = ["sol-15m"]
 
 # ---- Which side it may buy ----
 # Only buy a side priced inside this band. Across the two earlier runs (1,682 fills),
@@ -41,6 +44,7 @@ max_window_usd = 15.0  # stop buying in a window after $15 spent there (windows 
 quote_usd         = 5.0    # cash per quote
 max_inventory_usd = 15.0   # max loss per window if the result goes against us
 half_spread       = 0.02   # quote 2c either side of the model's fair price
+risk_move_bp      = 3.0    # margin widens to cover a 3bp adverse Binance tick (0 = half_spread only); from 2026-12-20
 skew              = 0.03   # at full inventory, shift both quotes 3c to shed it
 start_after_s     = 10     # start quoting this long into each window
 stop_before_s     = 60     # stop before the closing 60s average forms
